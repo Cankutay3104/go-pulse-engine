@@ -86,6 +86,13 @@ func main() {
 	}
 	defer rdb.Close()
 
+	// We initialize the rate limiter only after Redis responds to PING; therefore, startup fails cleanly on connectivity before wiring middleware.
+	limiter, err := handler.NewRedisTokenBucket(rdb, 10, 2)
+	if err != nil {
+		slog.Error("failed to instantiate rate limiter", "error", err)
+		os.Exit(1)
+	}
+
 	// Wrap the PostgreSQL repository with our Redis Cache-Aside decorator.
 	cachedRepo := cached.NewTaskRepository(repo, rdb, 5*time.Minute)
 
@@ -93,9 +100,15 @@ func main() {
 	taskHandler := handler.NewTaskHandler(taskServ, taskServ)
 
 	mux := http.NewServeMux()
+	// Register /healthz directly on the root mux; that's why liveness probes never get blocked by rate limiting during a traffic spike.
 	mux.HandleFunc("GET /healthz", handler.HealthHandler)
-	taskHandler.RegisterRoutes(mux)
 
+	// Register all /v1/ endpoints exclusively on taskMux; furthermore, wrapping taskMux inside RateLimit protects every task route automatically without stripping /v1/.
+	taskMux := http.NewServeMux()
+	taskHandler.RegisterRoutes(taskMux)
+	mux.Handle("/v1/", handler.RateLimit(limiter)(taskMux))
+
+	// Keep RequestID, Logger, and Recover on the outermost root mux; therefore, rejected 429 responses still carry X-Request-ID and appear in JSON access logs.
 	wrappedMux := handler.Chain(mux, handler.RequestID, handler.Logger, handler.Recover)
 
 	srv := &http.Server{
