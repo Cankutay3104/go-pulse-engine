@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	domain "pulse-engine/internal/domain"
-	"time"
 
 	pgx "github.com/jackc/pgx/v5"
 	pgxpool "github.com/jackc/pgx/v5/pgxpool"
@@ -57,53 +56,54 @@ func (r *TaskRepository) GetByID(ctx context.Context, id string) (*domain.Task, 
 }
 
 // ClaimPendingTask locks and transitions a pending task using pessimistic concurrency control.
-// The reason why we execute this within an explicit transaction is to ensure that row locking and status mutation occur atomically; furthermore, FOR UPDATE writes an exclusive lock inn PostgreSQL shared memory, while SKIP LOCKED instructs the engine to bypass rows currently held by concurrent workers. Therefore, multiple workers polling simultaneously will never process the same task twice.
+// The reason why we execute this within an explicit transaction is to ensure that row locking and status mutation occur atomically; furthermore, FOR UPDATE writes an exclusive lock in PostgreSQL shared memory, while SKIP LOCKED instructs the engine to bypass rows currently held by concurrent workers. Therefore, multiple workers polling simultaneously will never process the same task twice.
 func (r *TaskRepository) ClaimPendingTask(ctx context.Context) (*domain.Task, error) {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	// Defensive rollback: if tx.Commit succeeds later, this becomes a no-op. This is important because any early error return garantees acquired locks are released immediately.
-	defer tx.Rollback(ctx)
+	var claimed *domain.Task
 
-	query := `
-	SELECT id, payload, status, created_at, updated_at
-	FROM tasks
-	WHERE status = 'PENDING'
-	ORDER BY created_at ASC
-	LIMIT 1
-	FOR UPDATE SKIP LOCKED;`
+	err := WithTx(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, tx pgx.Tx) error {
+		query := `
+		SELECT id, payload, status, created_at, updated_at
+		FROM tasks
+		WHERE status = 'PENDING'
+		ORDER BY created_at ASC
+		LIMIT 1
+		FOR UPDATE SKIP LOCKED;`
 
-	row := tx.QueryRow(ctx, query)
+		row := tx.QueryRow(ctx, query)
 
-	var task domain.Task
+		var task domain.Task
 
-	err = row.Scan(&task.ID, &task.Payload, &task.Status, &task.CreatedAt, &task.UpdatedAt)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			// Queue is empty or all pending tasks are locked, returning nil cleanly.
-			return nil, nil
+		err := row.Scan(&task.ID, &task.Payload, &task.Status, &task.CreatedAt, &task.UpdatedAt)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				// Queue is empty or all pending tasks are locked, returning nil cleanly.
+				return nil
+			}
+			return fmt.Errorf("claim pending task: %w", err)
 		}
-		return nil, fmt.Errorf("claim pending task: %w", err)
-	}
 
-	updateQuery := `UPDATE tasks SET status = $1, updated_at = $2 WHERE id = $3;`
-	now := time.Now().UTC()
+		// We run the domain state transition before writing to PostgreSQL; that's why illegal transitions fail before hitting disk, and both RAM and disk receive the exact same UpdatedAt timestamp.
+		if err = task.TransitionTo(domain.StatusProcessing); err != nil {
+			return err
+		}
 
-	_, err = tx.Exec(ctx, updateQuery, domain.StatusProcessing, now, task.ID)
+		updateQuery := `UPDATE tasks SET status = $1, updated_at = $2 WHERE id = $3;`
+
+		_, err = tx.Exec(ctx, updateQuery, task.Status, task.UpdatedAt, task.ID)
+		if err != nil {
+			return fmt.Errorf("update task status: %w", err)
+		}
+
+		claimed = &task
+		return nil
+	})
+
 	if err != nil {
-		return nil, fmt.Errorf("update task status: %w", err)
+		// Moreover, checking err after WithTx returns ensures an uncommitted task pointer never leaks to the caller if tx.Commit fails.
+		return nil, err
 	}
 
-	// Update struct state to match disk modifications
-	task.Status = domain.StatusProcessing
-	task.UpdatedAt = now
-
-	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("commit claim task: %w", err)
-	}
-
-	return &task, nil
+	return claimed, nil
 }
 
 // List returns a paginated slice of tasks ordered from newest to oldest.
