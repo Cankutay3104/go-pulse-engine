@@ -21,6 +21,8 @@ const (
 var (
 	ErrTaskNotFound      = errors.New("task not found")
 	ErrInvalidTransition = errors.New("invalid state transition")
+	// ErrQueueFull signals that the worker ingress buffer is saturated; therefore, handlers can translate it into HTTP 503 Service Unavailable.
+	ErrQueueFull = errors.New("task queue is full")
 )
 
 // Task represents the core business entity of our ingestion engine.
