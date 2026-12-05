@@ -140,3 +140,17 @@ func (r *TaskRepository) List(ctx context.Context, limit, offset int) ([]*domain
 	}
 	return tasks, nil
 }
+
+func (r *TaskRepository) UpdateStatus(ctx context.Context, task *domain.Task) error {
+	query := `
+	UPDATE tasks SET status = $1, updated_at = $2 WHERE id = $3;`
+
+	tag, err := r.pool.Exec(ctx, query, task.Status, task.UpdatedAt, task.ID)
+	if err != nil {
+		return fmt.Errorf("update task status: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrTaskNotFound
+	}
+	return nil
+}

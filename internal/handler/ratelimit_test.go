@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -144,10 +145,14 @@ func TestRedisTokenBucket_ConcurrentRace(t *testing.T) {
 	const (
 		testIP   = "203.0.113.10"
 		redisKey = "ratelimit:" + testIP
-		workers  = 20
+		workers  = 50
 	)
 
-	rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:6379"})
+	addr := os.Getenv("REDIS_ADDR")
+	if addr == "" {
+		addr = "127.0.0.1:6379"
+	}
+	rdb := redis.NewClient(&redis.Options{Addr: addr})
 
 	setupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -192,7 +197,7 @@ func TestRedisTokenBucket_ConcurrentRace(t *testing.T) {
 		go func(id int) {
 			defer done.Done()
 			ready.Done()
-			// Every worker blocks on <-start until main closes the channel; that's why all 20 requests collide on Redis at the same instant.
+			// Every worker blocks on <-start until main closes the channel; that's why all 50 requests collide on Redis at the same instant.
 			<-start
 
 			req := httptest.NewRequest(http.MethodGet, "/v1/tasks", nil)
@@ -232,8 +237,8 @@ func TestRedisTokenBucket_ConcurrentRace(t *testing.T) {
 	if got := allowedCount.Load(); got != 5 {
 		t.Fatalf("expected strictly 5 allowed requests, got %d", got)
 	}
-	if got := rejectedCount.Load(); got != 15 {
-		t.Fatalf("expected strictly 15 rejected requests, got %d", got)
+	if got := rejectedCount.Load(); got != 45 {
+		t.Fatalf("expected strictly 45 rejected requests, got %d", got)
 	}
 
 	// At 2 tokens/sec, 500ms refills 1 full token; therefore, sleeping 600ms gives a 100ms cushion against OS timer jitter.

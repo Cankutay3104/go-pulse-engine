@@ -21,6 +21,7 @@ type TaskStore interface {
 	GetByID(ctx context.Context, id string) (*domain.Task, error)
 	ClaimPendingTask(ctx context.Context) (*domain.Task, error)
 	List(ctx context.Context, limit, offset int) ([]*domain.Task, error)
+	UpdateStatus(ctx context.Context, task *domain.Task) error
 }
 
 // TaskRepository decorates a TaskStore with a Redis Cache-Aside layer and singleflight coalescing.
@@ -160,4 +161,17 @@ func (r *TaskRepository) ClaimPendingTask(ctx context.Context) (*domain.Task, er
 // The reason why we bypass Redis here is that paginated list caches suffer from high invalidation churn on every task creation.
 func (r *TaskRepository) List(ctx context.Context, limit, offset int) ([]*domain.Task, error) {
 	return r.underlying.List(ctx, limit, offset)
+}
+
+func (r *TaskRepository) UpdateStatus(ctx context.Context, task *domain.Task) error {
+	if err := r.underlying.UpdateStatus(ctx, task); err != nil {
+		return err
+	}
+
+	key := fmt.Sprintf("task:%s", task.ID)
+
+	if delErr := r.rdb.Del(ctx, key).Err(); delErr != nil {
+		slog.WarnContext(ctx, "failed to invalidate cached task after status update", "key", key, "error", delErr)
+	}
+	return nil
 }

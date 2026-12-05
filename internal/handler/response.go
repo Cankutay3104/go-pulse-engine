@@ -96,6 +96,18 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 
+	if errors.Is(err, domain.ErrQueueFull) {
+		response := apiResponse{
+			Error: &errorDetail{
+				Code:    "QUEUE_FULL",
+				Message: "task queue is full",
+			},
+			RequestID: reqID,
+		}
+		writeEnvelope(w, http.StatusServiceUnavailable, response)
+		return
+	}
+
 	slog.ErrorContext(r.Context(), "internal server error", "request_id", reqID, "error", err)
 
 	response := apiResponse{

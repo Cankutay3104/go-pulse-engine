@@ -27,6 +27,14 @@ func newInMemoryRepo() *inMemoryRepo {
 	}
 }
 
+type fakeEnqueuer struct {
+	err error
+}
+
+func (f *fakeEnqueuer) Enqueue(ctx context.Context) error {
+	return f.err
+}
+
 func (r *inMemoryRepo) Create(ctx context.Context, task *domain.Task) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -73,7 +81,7 @@ func TestTaskService_CreateTask(t *testing.T) {
 	t.Run("creates task with default random id generator", func(t *testing.T) {
 		// We allocate a fresh fake repository inside each subtest; therefore, stored tasks or injected errors from one case can never leak into another.
 		repo := newInMemoryRepo()
-		serv := service.NewTaskService(repo, repo, nil)
+		serv := service.NewTaskService(repo, repo, nil, nil)
 
 		task, err := serv.CreateTask(context.Background(), "run job")
 		if err != nil {
@@ -93,9 +101,29 @@ func TestTaskService_CreateTask(t *testing.T) {
 		}
 	})
 
+	t.Run("creates task enqueuer", func(t *testing.T) {
+		repo := newInMemoryRepo()
+		enq := &fakeEnqueuer{err: domain.ErrQueueFull}
+
+		serv := service.NewTaskService(repo, repo, enq, func() string {
+			return "task-full"
+		})
+
+		task, err := serv.CreateTask(context.Background(), "run job")
+		if !errors.Is(err, domain.ErrQueueFull) {
+			t.Fatalf("got error %q, wanted %q", err, domain.ErrQueueFull)
+		}
+		if task != nil {
+			t.Fatal("got a non-nil task")
+		}
+		if len(repo.tasks) != 0 {
+			t.Fatal("got row written on 503")
+		}
+	})
+
 	t.Run("creates task with custom id generator", func(t *testing.T) {
 		repo := newInMemoryRepo()
-		serv := service.NewTaskService(repo, repo, func() string { return "task-fixed" })
+		serv := service.NewTaskService(repo, repo, nil, func() string { return "task-fixed" })
 
 		task, err := serv.CreateTask(context.Background(), "run job")
 		if err != nil {
@@ -108,7 +136,7 @@ func TestTaskService_CreateTask(t *testing.T) {
 
 	t.Run("returns validation error on empty payload", func(t *testing.T) {
 		repo := newInMemoryRepo()
-		serv := service.NewTaskService(repo, repo, nil)
+		serv := service.NewTaskService(repo, repo, nil, nil)
 
 		task, err := serv.CreateTask(context.Background(), "   ")
 		if err == nil {
@@ -133,7 +161,7 @@ func TestTaskService_CreateTask(t *testing.T) {
 		dbErr := errors.New("db connection lost")
 		repo.createErr = dbErr
 
-		serv := service.NewTaskService(repo, repo, nil)
+		serv := service.NewTaskService(repo, repo, nil, nil)
 
 		task, err := serv.CreateTask(context.Background(), "valid payload")
 		if err == nil {
@@ -151,7 +179,7 @@ func TestTaskService_CreateTask(t *testing.T) {
 func TestTaskService_GetTask(t *testing.T) {
 	t.Run("returns task and trims lookup id", func(t *testing.T) {
 		repo := newInMemoryRepo()
-		serv := service.NewTaskService(repo, repo, func() string { return "task-1" })
+		serv := service.NewTaskService(repo, repo, nil, func() string { return "task-1" })
 
 		if _, err := serv.CreateTask(context.Background(), "run job"); err != nil {
 			t.Fatalf("failed to seed task: %v", err)
@@ -169,7 +197,7 @@ func TestTaskService_GetTask(t *testing.T) {
 
 	t.Run("empty id returns validation error", func(t *testing.T) {
 		repo := newInMemoryRepo()
-		serv := service.NewTaskService(repo, repo, nil)
+		serv := service.NewTaskService(repo, repo, nil, nil)
 
 		got, err := serv.GetTask(context.Background(), "   ")
 		if err == nil {
@@ -190,7 +218,7 @@ func TestTaskService_GetTask(t *testing.T) {
 
 	t.Run("missing task unwraps ErrTaskNotFound", func(t *testing.T) {
 		repo := newInMemoryRepo()
-		serv := service.NewTaskService(repo, repo, nil)
+		serv := service.NewTaskService(repo, repo, nil, nil)
 
 		got, err := serv.GetTask(context.Background(), "does-not-exist")
 		if err == nil {
@@ -223,7 +251,7 @@ func TestTaskService_ListTasks(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := newInMemoryRepo()
-			serv := service.NewTaskService(repo, repo, func() string { return "task-1" })
+			serv := service.NewTaskService(repo, repo, nil, func() string { return "task-1" })
 
 			if _, err := serv.CreateTask(context.Background(), "run job"); err != nil {
 				t.Fatalf("failed to seed task: %v", err)
@@ -250,7 +278,7 @@ func TestTaskService_ListTasks(t *testing.T) {
 		dbErr := errors.New("read replica unavailable")
 		repo.listErr = dbErr
 
-		serv := service.NewTaskService(repo, repo, nil)
+		serv := service.NewTaskService(repo, repo, nil, nil)
 
 		tasks, err := serv.ListTasks(context.Background(), 10, 0)
 		if err == nil {
@@ -263,4 +291,8 @@ func TestTaskService_ListTasks(t *testing.T) {
 			t.Fatalf("got error %v, want wrapped %v", err, dbErr)
 		}
 	})
+}
+
+func TestTaskService_Enqueuer(t *testing.T) {
+
 }

@@ -28,17 +28,22 @@ type TaskReader interface {
 	List(ctx context.Context, limit, offset int) ([]*domain.Task, error)
 }
 
+type TaskEnqueuer interface {
+	Enqueue(ctx context.Context) error
+}
+
 // TaskService orchestrates domain validation, ID generation, and storage calls.
 // Moreover, it stays completely unaware of HTTP transport or caching internals; therefore, the same service can later back both REST and gRPC handlers.
 type TaskService struct {
-	writer TaskWriter
-	reader TaskReader
-	idGen  func() string
+	writer   TaskWriter
+	reader   TaskReader
+	enqueuer TaskEnqueuer
+	idGen    func() string
 }
 
 // NewTaskService constructs a TaskService with its required storage contracts.
 // The reason why idGen is injectable is so unit tests can supply deterministic IDs; furthermore, passing nil falls back to a 128-bit cryptographically random hex generator.
-func NewTaskService(writer TaskWriter, reader TaskReader, idGen func() string) *TaskService {
+func NewTaskService(writer TaskWriter, reader TaskReader, enqueuer TaskEnqueuer, idGen func() string) *TaskService {
 	if idGen == nil {
 		idGen = func() string {
 			var buf [16]byte
@@ -50,9 +55,10 @@ func NewTaskService(writer TaskWriter, reader TaskReader, idGen func() string) *
 	}
 
 	return &TaskService{
-		writer: writer,
-		reader: reader,
-		idGen:  idGen,
+		writer:   writer,
+		reader:   reader,
+		enqueuer: enqueuer,
+		idGen:    idGen,
 	}
 
 }
@@ -64,6 +70,13 @@ func (s *TaskService) CreateTask(ctx context.Context, payload string) (*domain.T
 	task, err := domain.NewTask(id, payload)
 	if err != nil {
 		return nil, fmt.Errorf("create task in service: %w", err)
+	}
+
+	if s.enqueuer != nil {
+		err = s.enqueuer.Enqueue(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("create task enqueuer: %w", err)
+		}
 	}
 
 	err = s.writer.Create(ctx, task)

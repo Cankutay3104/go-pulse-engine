@@ -8,10 +8,12 @@ import (
 	"os"
 	"time"
 
+	domain "pulse-engine/internal/domain"
 	handler "pulse-engine/internal/handler"
 	cached "pulse-engine/internal/repository/cached"
 	postgres "pulse-engine/internal/repository/postgres"
 	service "pulse-engine/internal/service"
+	worker "pulse-engine/internal/worker"
 
 	pgxpool "github.com/jackc/pgx/v5/pgxpool"
 	godotenv "github.com/joho/godotenv"
@@ -96,7 +98,21 @@ func main() {
 	// Wrap the PostgreSQL repository with our Redis Cache-Aside decorator.
 	cachedRepo := cached.NewTaskRepository(repo, rdb, 5*time.Minute)
 
-	taskServ := service.NewTaskService(cachedRepo, cachedRepo, nil)
+	execTask := func(ctx context.Context, task *domain.Task) error {
+		slog.InfoContext(ctx, "processing task", "task_id", task.ID)
+		return nil
+	}
+
+	proc := worker.NewProcessor(cachedRepo, execTask)
+
+	workerCtx, stopWorkers := context.WithCancel(context.Background())
+	proc.Start(workerCtx)
+	defer func() {
+		stopWorkers()
+		proc.Wait()
+	}()
+
+	taskServ := service.NewTaskService(cachedRepo, cachedRepo, proc, nil)
 	taskHandler := handler.NewTaskHandler(taskServ, taskServ)
 
 	mux := http.NewServeMux()

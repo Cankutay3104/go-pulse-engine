@@ -3,6 +3,7 @@ package cached_test
 import (
 	"context"
 	"fmt"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -42,18 +43,34 @@ func (s *stubTaskRepo) GetByID(ctx context.Context, id string) (*domain.Task, er
 	}, nil
 }
 
+func (s *stubTaskRepo) UpdateStatus(ctx context.Context, task *domain.Task) error {
+	return nil
+}
+
 func TestGetByID_SingleflightCoalescing(t *testing.T) {
-	rdb := redis.NewClient(&redis.Options{Addr: "localhost:6379"})
+	addr := os.Getenv("REDIS_ADDR")
+	if addr == "" {
+		addr = "127.0.0.1:6379"
+	}
+	rdb := redis.NewClient(&redis.Options{Addr: addr})
 
 	pingCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	if err := rdb.Ping(pingCtx).Err(); err != nil {
+		_ = rdb.Close()
 		t.Fatalf("redis unavailable %v", err)
 	}
 
-	t.Cleanup(func() { _ = rdb.Close() })
-	err := rdb.Del(pingCtx, "task:stampede-1").Err()
+	const testKey = "task:stampede-1"
+	t.Cleanup(func() {
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cleanCancel()
+		_ = rdb.Del(cleanCtx, testKey).Err()
+		_ = rdb.Close()
+	})
+
+	err := rdb.Del(pingCtx, testKey).Err()
 	if err != nil {
 		t.Fatalf("test key could not be cleared: %v", err)
 	}

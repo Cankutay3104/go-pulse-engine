@@ -218,6 +218,12 @@ func TestTaskHandler_GetTask(t *testing.T) {
 			wantStatus: http.StatusInternalServerError,
 			wantCode:   "INTERNAL_ERROR",
 		},
+		{
+			name:       "full queue error returns 503",
+			servError:  fmt.Errorf("task queue: %w", domain.ErrQueueFull),
+			wantStatus: http.StatusServiceUnavailable,
+			wantCode:   "QUEUE_FULL",
+		},
 	}
 
 	for _, tc := range tests {
